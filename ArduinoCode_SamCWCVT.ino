@@ -1,4 +1,4 @@
-// Updated with Gemini Helium to work on M5 Stick S3. This is my second attempt. I'm hoping by adding a wifi password this will allow it to work with my org's firewall settings (see line 27,28 for wifi details)
+// Updated with Gemini Helium to work on M5 Stick S3. This is my second attempt. I'm hoping by adding a wifi password this will allow it to work with my org's firewall settings
 // Ardunino IDE Dependancies:
 //Modbus-esp8266 by Alexander Emelianov.
 //M5Unified
@@ -29,7 +29,7 @@ uint8_t getCPUTemperature() {
 
 // Access Point credentials (WPA2 requires >= 8 characters)
 const char* ssid = "CWCVT-EB:6B";
-const char* password = "ChangeMe123";
+const char* password = "JCI_Sucks";
 IPAddress apIP(192, 168, 142, 1);
 IPAddress apGateway(192, 168, 142, 1);
 IPAddress apSubnet(255, 255, 255, 0);
