@@ -1,9 +1,8 @@
 // Updated with Gemini Helium to work on M5 Stick S3. This is my second attempt. I'm hoping by adding a wifi password this will allow it to work with my org's firewall settings (see line 27,28 for wifi details)
-// Ardunino IDE Dependancies: 
-//Modbus-esp8266 by Alexander Emelianov. 
+// Ardunino IDE Dependancies:
+//Modbus-esp8266 by Alexander Emelianov.
 //M5Unified
 //M5GFX
-
 
 #include <M5Unified.h>       // Replaces M5StickCPlus2.h
 #include <WiFi.h>
@@ -16,9 +15,10 @@
 #include <EEPROM.h>
 #include <ESPmDNS.h>
 #include "esp_system.h"
+#include "src/bacnet_router/router_bridge.h"
 
 uint8_t getCPUTemperature() {
-    return (uint8_t)temperatureRead();
+  return (uint8_t)temperatureRead();
 }
 
 // Theme colors
@@ -29,7 +29,7 @@ uint8_t getCPUTemperature() {
 
 // Access Point credentials (WPA2 requires >= 8 characters)
 const char* ssid = "CWCVT-EB:6B";
-const char* password = "JCI_Sucks";
+const char* password = "ChangeMe123";
 IPAddress apIP(192, 168, 142, 1);
 IPAddress apGateway(192, 168, 142, 1);
 IPAddress apSubnet(255, 255, 255, 0);
@@ -51,12 +51,13 @@ uint16_t modbusData[10];
 int menuIndex = 0;
 String menuItems[] = {"- CWCVT:Wi-fi", "- BTCVT:Ble", "- Information"};
 
-// MS/TP Stats
-String mstpStatus = "Active";
-int mstpNetworkNumber = 1;
-int mstpTokenLoopTime = 100;
-int mstpFramesSent = 1234;
-int mstpFramesReceived = 567;
+// MS/TP Stats (populated live by bacnet_router)
+String mstpStatus = "Auto";
+int mstpNetworkNumber = 65001;
+uint32_t mstpTokenLoopTime = 0;
+uint32_t mstpFramesSent = 0;
+uint32_t mstpFramesReceived = 0;
+uint32_t mstpFramingErrors = 0;
 
 struct Settings {
   int bacnetIpPort = 47808;
@@ -75,6 +76,7 @@ Settings settings;
 void loadSettings();
 void saveSettings();
 String getFormValue(String request, String fieldName);
+void updateMstpStats();
 void serveDefaultPage(WiFiClient &client);
 void serveModbusSettingsPage(WiFiClient &client);
 void handleModbusSettingsUpdate(WiFiClient &client, String request);
@@ -121,79 +123,79 @@ bool deviceConnected = false;
 #define BLE_CHARACTERISTIC_UUID "beb5483e-36e1-4688-b7f5-ea07361b26a8"
 
 class MyServerCallbacks: public BLEServerCallbacks {
-    void onConnect(BLEServer* pServer) { deviceConnected = true; }
-    void onDisconnect(BLEServer* pServer) { deviceConnected = false; }
+  void onConnect(BLEServer* pServer) { deviceConnected = true; }
+  void onDisconnect(BLEServer* pServer) { deviceConnected = false; }
 };
 
 void stopBLE() {
-    BLEDevice::deinit();
-    delay(500);
+  BLEDevice::deinit();
+  delay(500);
 }
 
 void startBLE() {
-    BLEDevice::deinit(false);
-    M5.Display.fillScreen(BACKGROUND_COLOR);
-    M5.Display.fillRect(0, 0, M5.Display.width(), 30, TITLE_BAR_COLOR);
-    M5.Display.setCursor(10, 5);
-    M5.Display.setTextColor(0xAE3F);
-    M5.Display.println("  Starting BT...");
-    M5.Display.setTextColor(0xF965);
-    M5.Display.println("\n\n Press B to Stop BT");
-    M5.Display.println("   at any time...");
-    M5.Display.setTextColor(TEXT_COLOR);
-    delay(2000);
+  BLEDevice::deinit(false);
+  M5.Display.fillScreen(BACKGROUND_COLOR);
+  M5.Display.fillRect(0, 0, M5.Display.width(), 30, TITLE_BAR_COLOR);
+  M5.Display.setCursor(10, 5);
+  M5.Display.setTextColor(0xAE3F);
+  M5.Display.println("  Starting BT...");
+  M5.Display.setTextColor(0xF965);
+  M5.Display.println("\n\n Press B to Stop BT");
+  M5.Display.println("   at any time...");
+  M5.Display.setTextColor(TEXT_COLOR);
+  delay(2000);
 
-    if (!BLEDevice::getInitialized()) {
-        BLEDevice::init("BTCVT-Ble");
+  if (!BLEDevice::getInitialized()) {
+    BLEDevice::init("BTCVT-Ble");
+  }
+
+  pServer = BLEDevice::createServer();
+  pServer->setCallbacks(new MyServerCallbacks());
+  pService = pServer->createService(BLE_SERVICE_UUID);
+  pService->start();
+
+  BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();
+  pAdvertising->addServiceUUID(BLE_SERVICE_UUID);
+  pAdvertising->setScanResponse(true);
+  pAdvertising->setMinPreferred(0x06);
+  pAdvertising->setMinPreferred(0x12);
+  BLEDevice::startAdvertising();
+
+  M5.Display.fillScreen(BACKGROUND_COLOR);
+  M5.Display.fillRect(0, 0, M5.Display.width(), 30, TITLE_BAR_COLOR);
+  M5.Display.setCursor(10, 5);
+  M5.Display.setTextColor(0xAE3F);
+  M5.Display.println("  Bluetooth Mode");
+  M5.Display.setCursor(10, 40);
+  M5.Display.setTextColor(TEXT_COLOR);
+  M5.Display.print(" NODE: ");
+  M5.Display.setTextColor(0x42DF);
+  M5.Display.println("BTCVT-Ble");
+  M5.Display.setCursor(10, 60);
+  M5.Display.setTextColor(TEXT_COLOR);
+  M5.Display.print(" STATUS: ");
+  M5.Display.setTextColor(0x27E9);
+  M5.Display.println("Live");
+  M5.Display.setTextColor(TEXT_COLOR);
+  M5.Display.println("\n Use your JCI CWA");
+  M5.Display.println("  App to connect..");
+
+  while (true) {
+    M5.update();
+    if (M5.BtnB.wasPressed()) {
+      M5.Speaker.tone(1000, 200);
+      M5.Display.fillScreen(BACKGROUND_COLOR);
+      M5.Display.setCursor(10, 50);
+      M5.Display.setTextColor(0xF965);
+      M5.Display.println("   Stopping BT...");
+      M5.Display.setTextColor(TEXT_COLOR);
+      BLEDevice::stopAdvertising();
+      stopBLE();
+      delay(1000);
+      break;
     }
-
-    pServer = BLEDevice::createServer();
-    pServer->setCallbacks(new MyServerCallbacks());
-    pService = pServer->createService(BLE_SERVICE_UUID);
-    pService->start();
-
-    BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();
-    pAdvertising->addServiceUUID(BLE_SERVICE_UUID);
-    pAdvertising->setScanResponse(true);
-    pAdvertising->setMinPreferred(0x06);
-    pAdvertising->setMinPreferred(0x12);
-    BLEDevice::startAdvertising();
-
-    M5.Display.fillScreen(BACKGROUND_COLOR);
-    M5.Display.fillRect(0, 0, M5.Display.width(), 30, TITLE_BAR_COLOR);
-    M5.Display.setCursor(10, 5);
-    M5.Display.setTextColor(0xAE3F);
-    M5.Display.println("  Bluetooth Mode");
-    M5.Display.setCursor(10, 40);
-    M5.Display.setTextColor(TEXT_COLOR);
-    M5.Display.print(" NODE: ");
-    M5.Display.setTextColor(0x42DF);
-    M5.Display.println("BTCVT-Ble");
-    M5.Display.setCursor(10, 60);
-    M5.Display.setTextColor(TEXT_COLOR);
-    M5.Display.print(" STATUS: ");
-    M5.Display.setTextColor(0x27E9);
-    M5.Display.println("Live");
-    M5.Display.setTextColor(TEXT_COLOR);
-    M5.Display.println("\n Use your JCI CWA");
-    M5.Display.println("  App to connect..");
-
-    while (true) {
-        M5.update();
-        if (M5.BtnB.wasPressed()) {
-            M5.Speaker.tone(1000, 200);
-            M5.Display.fillScreen(BACKGROUND_COLOR);
-            M5.Display.setCursor(10, 50);
-            M5.Display.setTextColor(0xF965);
-            M5.Display.println("   Stopping BT...");
-            M5.Display.setTextColor(TEXT_COLOR);
-            BLEDevice::stopAdvertising();
-            stopBLE();
-            delay(1000);
-            break;
-        }
-        delay(10);
-    }
+    delay(10);
+  }
 }
 
 void setup() {
@@ -209,9 +211,10 @@ void setup() {
   EEPROM.begin(sizeof(Settings));
   loadSettings();
 
-  RS485Serial.begin(settings.modbusBaudRate > 0 ? settings.modbusBaudRate : 9600,
-                    SERIAL_8N1, RX_PIN, TX_PIN);
-  mb.begin(&RS485Serial, DE_PIN, RE_PIN);
+  // Disabled so bacnet_router has exclusive control of HardwareSerial(1) (G9/G10/G5/G6)
+  // RS485Serial.begin(settings.modbusBaudRate > 0 ? settings.modbusBaudRate : 9600,
+  //                   SERIAL_8N1, RX_PIN, TX_PIN);
+  // mb.begin(&RS485Serial, DE_PIN, RE_PIN);
 
   BLEDevice::deinit(true);
 
@@ -242,7 +245,7 @@ void loop() {
 
   M5.Display.fillRect(M5.Display.width() - 60, M5.Display.height() - 20, 60, 20, 0x3145);
   uint16_t batteryColor = (batteryPercentage <= 25) ? TFT_RED :
-                          (batteryPercentage <= 75) ? TFT_YELLOW : TFT_GREEN;
+  (batteryPercentage <= 75) ? TFT_YELLOW : TFT_GREEN;
 
   M5.Display.setCursor(M5.Display.width() - 50, M5.Display.height() - 20);
   M5.Display.setTextColor(batteryColor);
@@ -272,11 +275,19 @@ void loop() {
 }
 
 void updateMstpStats() {
-  mstpStatus = "Active";
-  mstpNetworkNumber = 1;
-  mstpTokenLoopTime = 100;
-  mstpFramesSent = 1234;
-  mstpFramesReceived = 567;
+  mstpNetworkNumber = 65001; // MS/TP default network number
+  mstpTokenLoopTime = bacnetRouterTokenLoopMs();
+  mstpFramesSent = bacnetRouterFramesSent();
+  mstpFramesReceived = bacnetRouterFramesReceived();
+  mstpFramingErrors = bacnetRouterFramingErrors();
+
+  if (WiFi.getMode() != WIFI_AP) {
+    mstpStatus = "Auto";
+  } else if (mstpFramesReceived > 0 && mstpTokenLoopTime > 0 && mstpTokenLoopTime < 1000) {
+    mstpStatus = "Live";
+  } else {
+    mstpStatus = "Sole";
+  }
 }
 
 void displayMenu() {
@@ -333,15 +344,15 @@ void selectMenuItem() {
 }
 
 void drawWiFiSignalIndicator() {
-    if (WiFi.status() == WL_CONNECTED) {
-        long rssi = WiFi.RSSI();
-        int squareX = M5.Display.width() - 20;
-        int squareY = M5.Display.height() - 20;
-        int squareSize = 17;
-        uint16_t signalColor = (rssi > -50) ? TFT_GREEN :
-                               (rssi > -70) ? TFT_YELLOW : TFT_RED;
-        M5.Display.fillRect(squareX, squareY, squareSize, squareSize, signalColor);
-    }
+  if (WiFi.status() == WL_CONNECTED) {
+    long rssi = WiFi.RSSI();
+    int squareX = M5.Display.width() - 20;
+    int squareY = M5.Display.height() - 20;
+    int squareSize = 17;
+    uint16_t signalColor = (rssi > -50) ? TFT_GREEN :
+    (rssi > -70) ? TFT_YELLOW : TFT_RED;
+    M5.Display.fillRect(squareX, squareY, squareSize, squareSize, signalColor);
+  }
 }
 
 void enableAccessPoint() {
@@ -362,6 +373,19 @@ void enableAccessPoint() {
   IPAddress IP = WiFi.softAPIP();
   server.begin();
 
+  RouterConfig rcfg;
+  rcfg.udpPort     = (uint16_t)(settings.bacnetIpPort > 0 ? settings.bacnetIpPort : 47808);
+  rcfg.bipNetwork  = (uint16_t)(settings.bacnetNetworkNumber > 0 ? settings.bacnetNetworkNumber : 10001);
+  rcfg.mstpNetwork = 65001;
+  rcfg.mstpMac     = 2;
+  rcfg.mstpBaud    = (uint32_t)(settings.busStartBaudRate > 0 ? settings.busStartBaudRate : 38400);
+  rcfg.rxPin       = RX_PIN;
+  rcfg.txPin       = TX_PIN;
+  rcfg.dePin       = DE_PIN;
+  rcfg.rePin       = RE_PIN;
+
+  bool routerOk = bacnetRouterBegin(rcfg, IP);
+
   M5.Display.fillScreen(BACKGROUND_COLOR);
   M5.Display.fillRect(0, 0, M5.Display.width(), 30, TITLE_BAR_COLOR);
   M5.Display.setCursor(10, 5);
@@ -377,7 +401,9 @@ void enableAccessPoint() {
   M5.Display.setCursor(10, 95);
   M5.Display.setTextColor(TEXT_COLOR); M5.Display.print(" IP:  "); M5.Display.setTextColor(0xF7E3); M5.Display.println(IP);
   M5.Display.setCursor(10, 115);
-  M5.Display.setTextColor(TEXT_COLOR); M5.Display.print("STAT: "); M5.Display.setTextColor(0x27E9); M5.Display.println("Live (P80)");
+  M5.Display.setTextColor(TEXT_COLOR); M5.Display.print("STAT: ");
+  M5.Display.setTextColor(routerOk ? 0x27E9 : TFT_RED);
+  M5.Display.println(routerOk ? "Live (P80/47808)" : "Router Err");
   drawWiFiSignalIndicator();
 
   while (true) {
@@ -388,6 +414,7 @@ void enableAccessPoint() {
       M5.Display.setCursor(10, 50);
       M5.Display.setTextColor(0xF965);
       M5.Display.println("   Stopping AP...");
+      bacnetRouterStop();
       WiFi.softAPdisconnect(true);
       delay(1000);
       break;
@@ -420,9 +447,7 @@ void handleClientRequests() {
 }
 
 void serveDefaultPage(WiFiClient &client) {
-  if (mb.slave()) {
-    mb.readHreg(1, 0, modbusData, 10);
-  }
+  updateMstpStats();
 
   client.println("HTTP/1.1 200 OK");
   client.println("Content-Type: text/html");
@@ -456,9 +481,10 @@ void serveDefaultPage(WiFiClient &client) {
   client.println("<div class='card'><h2>MS/TP Statistics</h2><ul>");
   client.printf("<li><strong>Status:</strong> %s</li>", mstpStatus.c_str());
   client.printf("<li><strong>Network Number:</strong> %d</li>", mstpNetworkNumber);
-  client.printf("<li><strong>Token Loop Time:</strong> %d ms</li>", mstpTokenLoopTime);
-  client.printf("<li><strong>Frames Sent:</strong> %d</li>", mstpFramesSent);
-  client.printf("<li><strong>Frames Received:</strong> %d</li>", mstpFramesReceived);
+  client.printf("<li><strong>Token Loop Time:</strong> %lu ms</li>", (unsigned long)mstpTokenLoopTime);
+  client.printf("<li><strong>Frames Sent:</strong> %lu</li>", (unsigned long)mstpFramesSent);
+  client.printf("<li><strong>Frames Received:</strong> %lu</li>", (unsigned long)mstpFramesReceived);
+  client.printf("<li><strong>Framing Errors:</strong> %lu</li>", (unsigned long)mstpFramingErrors);
   client.println("</ul></div>");
 
   client.println("<div class='card'><h2>Configuration</h2>");
@@ -489,9 +515,10 @@ void handleModbusSettingsUpdate(WiFiClient &client, String request) {
   settings.modbusBaudRate = getFormValue(request, "modbusBaudRate").toInt();
   saveSettings();
 
-  RS485Serial.begin(settings.modbusBaudRate > 0 ? settings.modbusBaudRate : 9600,
-                    SERIAL_8N1, RX_PIN, TX_PIN);
-  mb.begin(&RS485Serial, DE_PIN, RE_PIN);
+  // Disabled so bacnet_router has exclusive control of HardwareSerial(1) (G9/G10/G5/G6)
+  // RS485Serial.begin(settings.modbusBaudRate > 0 ? settings.modbusBaudRate : 9600,
+  //                   SERIAL_8N1, RX_PIN, TX_PIN);
+  // mb.begin(&RS485Serial, DE_PIN, RE_PIN);
 
   client.println("HTTP/1.1 303 See Other");
   client.println("Location: /modbus-settings");
